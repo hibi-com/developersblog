@@ -1,0 +1,32 @@
+version: 1
+rules:
+  - expected: JavaScript
+    pattern: /Java[sS]cript/
+  - expected: TypeScript
+    pattern: /Type[sS]cript/
+  - expected: GitHub
+    pattern: [Github, GITHUB]
+  - expected: Docker
+    pattern: [docker, DOCKER]
+  - expected: Kubernetes
+    pattern: [kubernetes, K8s, k8s]
+  - expected: Google Cloud
+    pattern: GCP
+  - expected: API
+    pattern: [Api, api]
+  - expected: JSON
+    pattern: [Json, json]
+  - expected: URL
+    pattern: [Url, url]
+  - expected: ID
+    pattern: [Id, id]
+  - expected: ユーザー
+    pattern: ユーザ
+  - expected: サーバー
+    pattern: サーバ
+  - expected: ブラウザー
+    pattern: ブラウザ
+  - expected: インターフェース
+    pattern: インタフェース
+  - expected: いたします
+    pattern: 致しま

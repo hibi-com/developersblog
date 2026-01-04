@@ -1,0 +1,19 @@
+{
+  "[markdown]": {
+    "editor.wordWrap": "on",
+    "editor.quickSuggestions": {
+      "comments": "on",
+      "strings": "on",
+      "other": "on"
+    },
+    "editor.snippetSuggestions": "top",
+    "files.trimTrailingWhitespace": false
+  },
+  "workbench.editor.autoLockGroups": {
+    "mainThreadWebview-markdown.preview": true
+  },
+  "files.associations": {
+    "*.dbclient-js": "javascript",
+    "plyconfig.json": "jsonc"
+  }
+}

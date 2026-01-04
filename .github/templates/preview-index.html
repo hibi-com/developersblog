@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>📝 Blog Preview</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <style>
+    :root {
+      --bg-primary: #0d1117;
+      --bg-secondary: #161b22;
+      --bg-tertiary: #21262d;
+      --text-primary: #c9d1d9;
+      --text-secondary: #8b949e;
+      --accent: #58a6ff;
+      --accent-hover: #79b8ff;
+      --border: #30363d;
+      --success: #3fb950;
+      --warning: #d29922;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans JP', sans-serif;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 2rem;
+    }
+
+    header {
+      text-align: center;
+      margin-bottom: 3rem;
+      padding: 2rem;
+      background: linear-gradient(135deg, var(--bg-secondary), var(--bg-tertiary));
+      border-radius: 16px;
+      border: 1px solid var(--border);
+    }
+
+    header h1 {
+      font-size: 2.5rem;
+      margin-bottom: 0.5rem;
+      background: linear-gradient(135deg, var(--accent), #a371f7);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    header p {
+      color: var(--text-secondary);
+    }
+
+    .lang-tabs {
+      display: flex;
+      justify-content: center;
+      gap: 1rem;
+      margin-bottom: 2rem;
+    }
+
+    .lang-tab {
+      padding: 0.5rem 1.5rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .lang-tab:hover {
+      border-color: var(--accent);
+      color: var(--text-primary);
+    }
+
+    .lang-tab.active {
+      background: var(--accent);
+      color: white;
+      border-color: var(--accent);
+    }
+
+    .article-list {
+      display: grid;
+      gap: 1.5rem;
+    }
+
+    .article-card {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      transition: all 0.2s ease;
+    }
+
+    .article-card:hover {
+      border-color: var(--accent);
+      transform: translateY(-2px);
+    }
+
+    .article-card a {
+      text-decoration: none;
+      color: inherit;
+    }
+
+    .article-card[data-lang="ja"] {
+      display: none;
+    }
+
+    .article-card[data-lang="en"] {
+      display: block;
+    }
+
+    body.show-ja .article-card[data-lang="ja"] {
+      display: block;
+    }
+
+    body.show-ja .article-card[data-lang="en"] {
+      display: none;
+    }
+
+    body.show-all .article-card {
+      display: block;
+    }
+
+    .article-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 1rem;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .article-title {
+      font-size: 1.25rem;
+      color: var(--accent);
+    }
+
+    .article-meta {
+      display: flex;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      padding: 0.25rem 0.75rem;
+      border-radius: 20px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    .badge.draft {
+      background: rgba(210, 153, 34, 0.2);
+      color: var(--warning);
+      border: 1px solid var(--warning);
+    }
+
+    .badge.published {
+      background: rgba(63, 185, 80, 0.2);
+      color: var(--success);
+      border: 1px solid var(--success);
+    }
+
+    .badge.lang-ja {
+      background: rgba(188, 0, 45, 0.2);
+      color: #ff6b6b;
+      border: 1px solid #bc002d;
+    }
+
+    .badge.lang-en {
+      background: rgba(1, 33, 105, 0.2);
+      color: #79b8ff;
+      border: 1px solid #012169;
+    }
+
+    .categories {
+      display: flex;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .category {
+      background: var(--bg-tertiary);
+      padding: 0.25rem 0.5rem;
+      border-radius: 4px;
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    .article-date {
+      color: var(--text-secondary);
+      font-size: 0.9rem;
+    }
+
+    .no-articles {
+      text-align: center;
+      padding: 3rem;
+      color: var(--text-secondary);
+    }
+
+    footer {
+      text-align: center;
+      margin-top: 3rem;
+      padding: 1.5rem;
+      color: var(--text-secondary);
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>📝 Blog Preview</h1>
+      <p>Pull Request #{{PR_NUMBER}} Preview</p>
+    </header>
+
+    <div class="lang-tabs">
+      <button class="lang-tab" onclick="showLang('en')" id="tab-en">🇺🇸 English</button>
+      <button class="lang-tab active" onclick="showLang('all')" id="tab-all">All</button>
+      <button class="lang-tab" onclick="showLang('ja')" id="tab-ja">🇯🇵 Japanese</button>
+    </div>
+
+    <div class="article-list">
+      {{ARTICLE_CARDS}}
+    </div>
+
+    <footer>
+      <p>🚀 After merge: Japanese articles → Qiita, Zenn, note | English articles → dev.to, Medium, daily.dev</p>
+    </footer>
+  </div>
+
+  <script>
+    function showLang(lang) {
+      document.body.className = lang === 'all' ? 'show-all' : `show-${lang}`;
+      document.querySelectorAll('.lang-tab').forEach(tab => tab.classList.remove('active'));
+      document.getElementById(`tab-${lang}`).classList.add('active');
+    }
+    showLang('all');
+  </script>
+</body>
+</html>

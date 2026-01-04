@@ -1,0 +1,181 @@
+name: Upload Images to Cloudflare
+
+on:
+  pull_request:
+    paths:
+      - "images/**"
+    types: [opened, synchronize]
+
+jobs:
+  upload-images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+
+      - name: Get changed image files
+        id: changed-images
+        uses: tj-actions/changed-files@2d756ea4c53f7f6b397767d8723b3a10a9f35bf2 # v44.0.0
+        with:
+          files: |
+            images/**/*.{jpg,jpeg,png,gif,webp}
+
+      - name: Setup Git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Upload images to Cloudflare and update references
+        if: steps.changed-images.outputs.any_changed == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_HASH: ${{ secrets.CLOUDFLARE_ACCOUNT_HASH }}
+          CHANGED_FILES: ${{ steps.changed-images.outputs.all_changed_files }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const https = require('https');
+
+            const changedFiles = process.env.CHANGED_FILES.split(' ').filter(f => f);
+            const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+            const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+            const accountHash = process.env.CLOUDFLARE_ACCOUNT_HASH;
+
+            const imageUrlMap = {};
+
+            async function uploadToCloudflare(filePath) {
+              const fileName = path.basename(filePath);
+              const imageBuffer = fs.readFileSync(filePath);
+              const boundary = '----FormBoundary' + Math.random().toString(36).substr(2);
+
+              let body = '';
+              body += `--${boundary}\r\n`;
+              body += `Content-Disposition: form-data; name="file"; filename="${fileName}"\r\n`;
+              body += `Content-Type: image/${path.extname(fileName).slice(1)}\r\n\r\n`;
+
+              const bodyStart = Buffer.from(body, 'utf8');
+              const bodyEnd = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+              const fullBody = Buffer.concat([bodyStart, imageBuffer, bodyEnd]);
+
+              const options = {
+                hostname: 'api.cloudflare.com',
+                port: 443,
+                path: `/client/v4/accounts/${accountId}/images/v1`,
+                method: 'POST',
+                headers: {
+                  'Authorization': `Bearer ${apiToken}`,
+                  'Content-Type': `multipart/form-data; boundary=${boundary}`,
+                  'Content-Length': fullBody.length,
+                },
+              };
+
+              return new Promise((resolve, reject) => {
+                const req = https.request(options, (res) => {
+                  let data = '';
+                  res.on('data', chunk => data += chunk);
+                  res.on('end', () => {
+                    try {
+                      const result = JSON.parse(data);
+                      if (result.success) {
+                        const imageId = result.result.id;
+                        const cdnUrl = `https://imagedelivery.net/${accountHash}/${imageId}/public`;
+                        console.log(`✅ Uploaded: ${filePath} -> ${cdnUrl}`);
+                        resolve(cdnUrl);
+                      } else {
+                        console.error(`❌ Upload failed for ${filePath}:`, result.errors);
+                        reject(new Error(result.errors[0]?.message || 'Upload failed'));
+                      }
+                    } catch (e) {
+                      reject(e);
+                    }
+                  });
+                });
+
+                req.on('error', reject);
+                req.write(fullBody);
+                req.end();
+              });
+            }
+
+            for (const file of changedFiles) {
+              try {
+                const cdnUrl = await uploadToCloudflare(file);
+                imageUrlMap[file] = cdnUrl;
+                imageUrlMap[`../${file}`] = cdnUrl;
+              } catch (err) {
+                console.error(`Failed to upload ${file}:`, err);
+              }
+            }
+
+            function updateMarkdownFiles(dir) {
+              if (!fs.existsSync(dir)) return;
+
+              const files = fs.readdirSync(dir, { withFileTypes: true });
+              for (const file of files) {
+                const fullPath = path.join(dir, file.name);
+                if (file.isDirectory()) {
+                  updateMarkdownFiles(fullPath);
+                } else if (file.name.endsWith('.md')) {
+                  let content = fs.readFileSync(fullPath, 'utf8');
+                  let updated = false;
+
+                  for (const [localPath, cdnUrl] of Object.entries(imageUrlMap)) {
+                    const patterns = [
+                      new RegExp(`\\]\\(${localPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`, 'g'),
+                      new RegExp(`\\]\\(\\.\\.\/${localPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`, 'g'),
+                    ];
+
+                    for (const pattern of patterns) {
+                      if (pattern.test(content)) {
+                        content = content.replace(pattern, `](${cdnUrl})`);
+                        updated = true;
+                      }
+                    }
+                  }
+
+                  if (updated) {
+                    fs.writeFileSync(fullPath, content);
+                    console.log(`📝 Updated image references in: ${fullPath}`);
+                  }
+                }
+              }
+            }
+
+            updateMarkdownFiles('draft_entries');
+
+            core.setOutput('uploaded_count', Object.keys(imageUrlMap).length / 2);
+
+      - name: Commit updated files
+        if: steps.changed-images.outputs.any_changed == 'true'
+        run: |
+          git add draft_entries/
+          if git diff --staged --quiet; then
+            echo "No markdown files were updated"
+          else
+            git commit -m "chore: update image URLs to Cloudflare CDN"
+            git push
+          fi
+
+      - name: Comment on PR
+        if: steps.changed-images.outputs.any_changed == 'true'
+        uses: peter-evans/create-or-update-comment@71345be0265236311c031f5c7866368bd1eff043 # v4.0.0
+        with:
+          issue-number: ${{ github.event.pull_request.number }}
+          body: |
+            ## 🖼️ Image uploaded to Cloudflare Image
+
+
+            Uploaded image:
+            ${{ steps.changed-images.outputs.all_changed_files }}
+
+            Image references in Markdown files are now automatically updated to URL.

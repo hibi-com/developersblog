@@ -1,0 +1,280 @@
+name: Deploy to English Platforms
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "draft_entries/en/**"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      changed_files: ${{ steps.changed-files.outputs.all_changed_files }}
+      has_changes: ${{ steps.changed-files.outputs.any_changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 2
+
+      - name: Get changed files
+        id: changed-files
+        uses: tj-actions/changed-files@2d756ea4c53f7f6b397767d8723b3a10a9f35bf2 # v44.0.0
+        with:
+          files: |
+            draft_entries/en/**/*.md
+
+  deploy-devto:
+    needs: prepare
+    if: needs.prepare.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Deploy to dev.to
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          DEVTO_API_KEY: ${{ secrets.DEVTO_API_KEY }}
+          CHANGED_FILES: ${{ needs.prepare.outputs.changed_files }}
+        with:
+          script: |
+            const fs = require('fs');
+            const https = require('https');
+
+            const files = process.env.CHANGED_FILES.split(' ').filter(f => f);
+
+            function parseMarkdown(content) {
+              const match = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+              if (!match) return null;
+
+              const frontMatter = match[1];
+              const body = match[2];
+
+              const titleMatch = frontMatter.match(/title:\s*["']?(.+?)["']?\s*$/m);
+              const title = titleMatch ? titleMatch[1] : '';
+
+              const categoriesMatch = frontMatter.match(/categories:\n((?:- .+\n?)+)/);
+              let tags = [];
+              if (categoriesMatch) {
+                tags = categoriesMatch[1]
+                  .split('\n')
+                  .filter(line => line.startsWith('-'))
+                  .map(line => line.replace('- ', '').trim().toLowerCase())
+                  .slice(0, 4);
+              }
+
+              const draftMatch = frontMatter.match(/draft:\s*(true|false)/);
+              const isDraft = draftMatch ? draftMatch[1] === 'true' : false;
+
+              return { title, body, tags, isDraft };
+            }
+
+            async function postToDevTo(data) {
+              const postData = JSON.stringify({
+                article: {
+                  title: data.title,
+                  body_markdown: data.body,
+                  published: true,
+                  tags: data.tags,
+                }
+              });
+
+              const options = {
+                hostname: 'dev.to',
+                port: 443,
+                path: '/api/articles',
+                method: 'POST',
+                headers: {
+                  'api-key': process.env.DEVTO_API_KEY,
+                  'Content-Type': 'application/json',
+                  'Content-Length': Buffer.byteLength(postData),
+                },
+              };
+
+              return new Promise((resolve, reject) => {
+                const req = https.request(options, (res) => {
+                  let body = '';
+                  res.on('data', chunk => body += chunk);
+                  res.on('end', () => {
+                    if (res.statusCode >= 200 && res.statusCode < 300) {
+                      const result = JSON.parse(body);
+                      console.log(`✅ Posted to dev.to: ${result.url}`);
+                      resolve(result);
+                    } else {
+                      console.error(`❌ dev.to API error: ${res.statusCode}`);
+                      console.error(body);
+                      reject(new Error(`HTTP ${res.statusCode}`));
+                    }
+                  });
+                });
+
+                req.on('error', reject);
+                req.write(postData);
+                req.end();
+              });
+            }
+
+            for (const file of files) {
+              try {
+                const content = fs.readFileSync(file, 'utf8');
+                const parsed = parseMarkdown(content);
+
+                if (parsed && !parsed.isDraft) {
+                  await postToDevTo(parsed);
+                } else {
+                  console.log(`Skipping draft or invalid file: ${file}`);
+                }
+              } catch (err) {
+                console.error(`Failed to process ${file}:`, err);
+              }
+            }
+
+  deploy-medium:
+    needs: prepare
+    if: needs.prepare.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Deploy to Medium
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          MEDIUM_ACCESS_TOKEN: ${{ secrets.MEDIUM_ACCESS_TOKEN }}
+          MEDIUM_USER_ID: ${{ secrets.MEDIUM_USER_ID }}
+          CHANGED_FILES: ${{ needs.prepare.outputs.changed_files }}
+        with:
+          script: |
+            const fs = require('fs');
+            const https = require('https');
+
+            const files = process.env.CHANGED_FILES.split(' ').filter(f => f);
+
+            function parseMarkdown(content) {
+              const match = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+              if (!match) return null;
+
+              const frontMatter = match[1];
+              const body = match[2];
+
+              const titleMatch = frontMatter.match(/title:\s*["']?(.+?)["']?\s*$/m);
+              const title = titleMatch ? titleMatch[1] : '';
+
+              const categoriesMatch = frontMatter.match(/categories:\n((?:- .+\n?)+)/);
+              let tags = [];
+              if (categoriesMatch) {
+                tags = categoriesMatch[1]
+                  .split('\n')
+                  .filter(line => line.startsWith('-'))
+                  .map(line => line.replace('- ', '').trim())
+                  .slice(0, 5);
+              }
+
+              const draftMatch = frontMatter.match(/draft:\s*(true|false)/);
+              const isDraft = draftMatch ? draftMatch[1] === 'true' : false;
+
+              return { title, body, tags, isDraft };
+            }
+
+            async function postToMedium(data) {
+              const userId = process.env.MEDIUM_USER_ID;
+
+              const postData = JSON.stringify({
+                title: data.title,
+                contentFormat: 'markdown',
+                content: `# ${data.title}\n\n${data.body}`,
+                tags: data.tags,
+                publishStatus: 'public',
+              });
+
+              const options = {
+                hostname: 'api.medium.com',
+                port: 443,
+                path: `/v1/users/${userId}/posts`,
+                method: 'POST',
+                headers: {
+                  'Authorization': `Bearer ${process.env.MEDIUM_ACCESS_TOKEN}`,
+                  'Content-Type': 'application/json',
+                  'Content-Length': Buffer.byteLength(postData),
+                },
+              };
+
+              return new Promise((resolve, reject) => {
+                const req = https.request(options, (res) => {
+                  let body = '';
+                  res.on('data', chunk => body += chunk);
+                  res.on('end', () => {
+                    if (res.statusCode >= 200 && res.statusCode < 300) {
+                      const result = JSON.parse(body);
+                      console.log(`✅ Posted to Medium: ${result.data.url}`);
+                      resolve(result);
+                    } else {
+                      console.error(`❌ Medium API error: ${res.statusCode}`);
+                      console.error(body);
+                      reject(new Error(`HTTP ${res.statusCode}`));
+                    }
+                  });
+                });
+
+                req.on('error', reject);
+                req.write(postData);
+                req.end();
+              });
+            }
+
+            for (const file of files) {
+              try {
+                const content = fs.readFileSync(file, 'utf8');
+                const parsed = parseMarkdown(content);
+
+                if (parsed && !parsed.isDraft) {
+                  await postToMedium(parsed);
+                } else {
+                  console.log(`Skipping draft or invalid file: ${file}`);
+                }
+              } catch (err) {
+                console.error(`Failed to process ${file}:`, err);
+              }
+            }
+
+  deploy-dailydev:
+    needs: prepare
+    if: needs.prepare.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Deploy to daily.dev
+        env:
+          CHANGED_FILES: ${{ needs.prepare.outputs.changed_files }}
+        run: |
+          echo "📝 daily.dev deployment"
+          echo ""
+          echo "Note: daily.dev primarily works as a content aggregator."
+          echo "Articles are typically discovered through RSS feeds or by connecting"
+          echo "your dev.to, Medium, or personal blog to daily.dev."
+          echo ""
+          echo "To get your content on daily.dev:"
+          echo "1. Submit your RSS feed at https://daily.dev/submit-source"
+          echo "2. Or articles published to dev.to/Medium will be automatically discovered"
+          echo ""
+
+          for file in $CHANGED_FILES; do
+            echo "Prepared for daily.dev discovery: $file"
+          done
+
+  notify-success:
+    needs: [deploy-devto, deploy-medium, deploy-dailydev]
+    if: always() && needs.prepare.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify deployment status
+        run: |
+          echo "🎉 English platform deployment completed!"
+          echo "- dev.to: ${{ needs.deploy-devto.result }}"
+          echo "- Medium: ${{ needs.deploy-medium.result }}"
+          echo "- daily.dev: ${{ needs.deploy-dailydev.result }}"

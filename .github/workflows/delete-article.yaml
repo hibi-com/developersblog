@@ -1,0 +1,232 @@
+name: Delete Article
+
+on:
+  workflow_dispatch:
+    inputs:
+      article_path:
+        description: "Article path (e.g., entries/ja/2024-01-01-my-article.md or draft_entries/ja/2024-01-01-my-article.md)"
+        required: true
+        type: string
+      delete_sample_repo:
+        description: "Also delete sample repository"
+        required: false
+        type: boolean
+        default: false
+      confirm:
+        description: "Confirm deletion (type 'DELETE')"
+        required: true
+        type: string
+
+jobs:
+  delete:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Validate confirmation
+        if: ${{ github.event.inputs.confirm != 'DELETE' }}
+        run: |
+          echo "To confirm deletion, please type 'DELETE'."
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Delete article and images
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        id: delete
+        env:
+          QIITA_TOKEN: ${{ secrets.QIITA_TOKEN }}
+          DEVTO_API_KEY: ${{ secrets.DEVTO_API_KEY }}
+          MEDIUM_TOKEN: ${{ secrets.MEDIUM_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const articlePath = '${{ github.event.inputs.article_path }}';
+
+            if (!fs.existsSync(articlePath)) {
+              core.setFailed(`Article not found: ${articlePath}`);
+              return;
+            }
+
+            const content = fs.readFileSync(articlePath, 'utf8');
+            const deletedImages = [];
+            const deletedPlatforms = [];
+
+            const frontMatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
+            let frontMatter = '';
+            if (frontMatterMatch) {
+              frontMatter = frontMatterMatch[1];
+            }
+
+            const imageMatches = content.matchAll(/!\[.*?\]\((.*?)\)/g);
+            const imagePaths = [];
+
+            for (const match of imageMatches) {
+              const imgPath = match[1];
+              if (imgPath.startsWith('../images/') || imgPath.startsWith('images/')) {
+                const normalizedPath = imgPath.replace('../', '');
+                imagePaths.push(normalizedPath);
+              }
+              if (imgPath.includes('imagedelivery.net')) {
+                const cfImageIdMatch = imgPath.match(/imagedelivery\.net\/[^/]+\/([^/]+)/);
+                if (cfImageIdMatch) {
+                  imagePaths.push({ type: 'cloudflare', id: cfImageIdMatch[1] });
+                }
+              }
+            }
+
+            for (const imgPath of imagePaths) {
+              if (typeof imgPath === 'string' && fs.existsSync(imgPath)) {
+                fs.unlinkSync(imgPath);
+                deletedImages.push(imgPath);
+                console.log(`Deleted: ${imgPath}`);
+
+                const parentDir = path.dirname(imgPath);
+                try {
+                  const files = fs.readdirSync(parentDir);
+                  if (files.length === 0 || (files.length === 1 && files[0] === '.gitkeep')) {
+                    fs.rmSync(parentDir, { recursive: true });
+                    console.log(`Deleted empty directory: ${parentDir}`);
+                  }
+                } catch (e) {}
+              }
+            }
+
+            if (process.env.CF_ACCOUNT_ID && process.env.CF_API_TOKEN) {
+              for (const imgPath of imagePaths) {
+                if (typeof imgPath === 'object' && imgPath.type === 'cloudflare') {
+                  try {
+                    const response = await fetch(
+                      `https://api.cloudflare.com/client/v4/accounts/${process.env.CF_ACCOUNT_ID}/images/v1/${imgPath.id}`,
+                      {
+                        method: 'DELETE',
+                        headers: {
+                          'Authorization': `Bearer ${process.env.CF_API_TOKEN}`
+                        }
+                      }
+                    );
+                    if (response.ok) {
+                      deletedImages.push(`Cloudflare: ${imgPath.id}`);
+                      console.log(`Deleted Cloudflare Image: ${imgPath.id}`);
+                    }
+                  } catch (e) {
+                    console.log(`Failed to delete Cloudflare Image: ${e.message}`);
+                  }
+                }
+              }
+            }
+
+            const qiitaIdMatch = frontMatter.match(/qiita_id:\s*["']?([^"'\n]+)["']?/);
+            if (qiitaIdMatch && process.env.QIITA_TOKEN) {
+              try {
+                const response = await fetch(`https://qiita.com/api/v2/items/${qiitaIdMatch[1]}`, {
+                  method: 'DELETE',
+                  headers: {
+                    'Authorization': `Bearer ${process.env.QIITA_TOKEN}`
+                  }
+                });
+                if (response.ok) {
+                  deletedPlatforms.push('Qiita');
+                  console.log('Qiita: Article deleted');
+                }
+              } catch (e) {
+                console.log(`Qiita deletion failed: ${e.message}`);
+              }
+            }
+
+            const devtoIdMatch = frontMatter.match(/devto_id:\s*["']?([^"'\n]+)["']?/);
+            if (devtoIdMatch && process.env.DEVTO_API_KEY) {
+              try {
+                const response = await fetch(`https://dev.to/api/articles/${devtoIdMatch[1]}`, {
+                  method: 'DELETE',
+                  headers: {
+                    'api-key': process.env.DEVTO_API_KEY
+                  }
+                });
+                if (response.ok) {
+                  deletedPlatforms.push('dev.to');
+                  console.log('dev.to: Article deleted');
+                }
+              } catch (e) {
+                console.log(`dev.to deletion failed: ${e.message}`);
+              }
+            }
+
+            const pathParts = articlePath.split('/');
+            const baseDir = pathParts[0];
+            const lang = pathParts[1];
+            const filename = pathParts[pathParts.length - 1];
+            const otherLang = lang === 'ja' ? 'en' : 'ja';
+            const otherPath = `${baseDir}/${otherLang}/${filename}`;
+
+            if (fs.existsSync(otherPath)) {
+              fs.unlinkSync(otherPath);
+              console.log(`Deleted corresponding article: ${otherPath}`);
+            }
+
+            fs.unlinkSync(articlePath);
+            console.log(`Deleted article: ${articlePath}`);
+
+            const sampleRepoMatch = content.match(/\[sample-[^\]]+\]\((https:\/\/github\.com\/[^)]+)\)/);
+            core.setOutput('sample_repo_url', sampleRepoMatch ? sampleRepoMatch[1] : '');
+
+            core.setOutput('deleted_images', deletedImages.join(', ') || 'None');
+            core.setOutput('deleted_platforms', deletedPlatforms.join(', ') || 'None');
+
+      - name: Delete sample repository
+        if: ${{ github.event.inputs.delete_sample_repo == 'true' && steps.delete.outputs.sample_repo_url != '' }}
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            const sampleRepoUrl = '${{ steps.delete.outputs.sample_repo_url }}';
+            if (!sampleRepoUrl) {
+              console.log('Sample repository not found');
+              return;
+            }
+
+            const urlParts = sampleRepoUrl.split('/');
+            const owner = urlParts[urlParts.length - 2];
+            const repo = urlParts[urlParts.length - 1];
+
+            try {
+              await github.rest.repos.delete({
+                owner,
+                repo
+              });
+              console.log(`Deleted sample repository: ${sampleRepoUrl}`);
+            } catch (error) {
+              console.log(`Failed to delete sample repository: ${error.message}`);
+            }
+
+      - name: Commit changes
+        env:
+          ARTICLE_PATH: ${{ github.event.inputs.article_path }}
+        run: |
+          git add -A
+          git commit -m "delete: ${ARTICLE_PATH}" || echo "No changes to commit"
+          git push origin master || echo "Nothing to push"
+
+      - name: Summary
+        run: |
+          echo "## 🗑️ Article Deleted" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- **Deleted article:** ${{ github.event.inputs.article_path }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Deleted images:** ${{ steps.delete.outputs.deleted_images }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Deleted from platforms:** ${{ steps.delete.outputs.deleted_platforms }}" >> $GITHUB_STEP_SUMMARY
+          if [ "${{ github.event.inputs.delete_sample_repo }}" == "true" ] && [ -n "${{ steps.delete.outputs.sample_repo_url }}" ]; then
+            echo "- **Deleted sample repository:** ${{ steps.delete.outputs.sample_repo_url }}" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "⚠️ This operation cannot be undone." >> $GITHUB_STEP_SUMMARY

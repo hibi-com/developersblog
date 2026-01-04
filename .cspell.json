@@ -1,0 +1,21 @@
+{
+  "version": "0.2",
+  "language": "en,ja",
+  "ignorePaths": ["node_modules/**", "package-lock.json", ".git/**", "images/**"],
+  "words": [
+    "textlint",
+    "markdownlint",
+    "cspell",
+    "devto",
+    "qiita",
+    "zenn",
+    "cloudflare",
+    "imagedelivery",
+    "frontmatter",
+    "multiplatform"
+  ],
+  "flagWords": [],
+  "dictionaries": ["typescript", "node", "npm", "html", "css", "bash", "markdown"],
+  "enabledLanguageIds": ["markdown"],
+  "minWordLength": 4
+}

@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  pull_request:
+    paths:
+      - "draft_entries/**"
+      - "templates/**"
+      - "package.json"
+      - ".textlintrc"
+      - ".markdownlint.json"
+      - ".cspell.json"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  textlint:
+    name: textlint (Japanese)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run textlint
+        uses: tsuyoshicho/action-textlint@689c87690ef3b954b5039bcb15589863c9e021a1 # v3.11.1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          reporter: github-pr-review
+          textlint_flags: "draft_entries/ja/**/*.md"
+
+  markdownlint:
+    name: markdownlint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run markdownlint
+        uses: actionshub/markdownlint@6c82ff529253530dfbf75c37570876c52692835f # v3.1.4
+        with:
+          filesToIgnoreRegex: "node_modules"
+
+  spellcheck:
+    name: Spell Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run cspell
+        run: npm run lint:spell
+
+  format-check:
+    name: Format Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npm run format:check
+
+  ci-status:
+    name: CI Status
+    runs-on: ubuntu-latest
+    needs: [textlint, markdownlint, spellcheck, format-check]
+    if: always()
+    steps:
+      - name: Check CI status
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const results = {
+              textlint: '${{ needs.textlint.result }}',
+              markdownlint: '${{ needs.markdownlint.result }}',
+              spellcheck: '${{ needs.spellcheck.result }}',
+              formatCheck: '${{ needs.format-check.result }}'
+            };
+
+            console.log('CI Results:');
+            let hasFailure = false;
+
+            for (const [name, result] of Object.entries(results)) {
+              const emoji = result === 'success' ? '✅' : result === 'skipped' ? '⏭️' : '❌';
+              console.log(`${emoji} ${name}: ${result}`);
+              if (result === 'failure') hasFailure = true;
+            }
+
+            if (hasFailure) {
+              core.setFailed('One or more CI checks failed');
+            } else {
+              console.log('All CI checks passed!');
+            }

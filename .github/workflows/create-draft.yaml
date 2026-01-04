@@ -1,0 +1,242 @@
+name: Create Blog Draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: "Language"
+        required: true
+        type: choice
+        options:
+          - ja (Japanese)
+          - en (English)
+        default: "ja (Japanese)"
+      title:
+        description: "Blog Title"
+        required: true
+        type: string
+      slug:
+        description: "Slug for filename (alphanumeric and hyphens only)"
+        required: true
+        type: string
+      template:
+        description: "Template"
+        required: true
+        type: choice
+        options:
+          - tech-article
+          - tutorial
+          - review
+          - retrospective
+          - news
+          - til
+        default: "tech-article"
+      create_sample_repo:
+        description: "Create sample repository"
+        required: false
+        type: boolean
+        default: false
+      sample_repo_template:
+        description: "Sample repository template (leave empty for blank repo)"
+        required: false
+        type: string
+        default: ""
+
+env:
+  BRANCH_NAME: draft/${{ github.event.inputs.slug }}
+
+jobs:
+  create-sample-repo:
+    if: ${{ github.event.inputs.create_sample_repo == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      repo_url: ${{ steps.create-repo.outputs.repo_url }}
+
+    steps:
+      - name: Create sample repository
+        id: create-repo
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            const slug = '${{ github.event.inputs.slug }}';
+            const template = '${{ github.event.inputs.sample_repo_template }}';
+            const repoName = `sample-${slug}`;
+            const owner = context.repo.owner;
+
+            try {
+              let repo;
+
+              if (template) {
+                const [templateOwner, templateRepo] = template.split('/');
+                const response = await github.rest.repos.createUsingTemplate({
+                  template_owner: templateOwner || owner,
+                  template_repo: templateRepo,
+                  owner: owner,
+                  name: repoName,
+                  description: `Sample repository for blog article: ${slug}`,
+                  private: false,
+                  include_all_branches: false
+                });
+                repo = response.data;
+              } else {
+                const response = await github.rest.repos.createForAuthenticatedUser({
+                  name: repoName,
+                  description: `Sample repository for blog article: ${slug}`,
+                  private: false,
+                  auto_init: true
+                });
+                repo = response.data;
+              }
+
+              console.log(`Created repository: ${repo.html_url}`);
+              core.setOutput('repo_url', repo.html_url);
+              core.setOutput('repo_name', repoName);
+
+            } catch (error) {
+              if (error.status === 422) {
+                const existingUrl = `https://github.com/${owner}/${repoName}`;
+                console.log(`Repository already exists: ${existingUrl}`);
+                core.setOutput('repo_url', existingUrl);
+                core.setOutput('repo_name', repoName);
+              } else {
+                throw error;
+              }
+            }
+
+  create-draft-pr:
+    needs: [create-sample-repo]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Create branch
+        run: |
+          git checkout -b ${{ env.BRANCH_NAME }}
+
+      - name: Create draft file from template
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        id: create-draft
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const languageInput = '${{ github.event.inputs.language }}';
+            const lang = languageInput.split(' ')[0];
+            const title = '${{ github.event.inputs.title }}';
+            const slug = '${{ github.event.inputs.slug }}';
+            const template = '${{ github.event.inputs.template }}';
+            const sampleRepoUrl = '${{ needs.create-sample-repo.outputs.repo_url }}' || '';
+
+            const currentDate = new Date().toISOString().split('T')[0];
+            const filename = `draft_entries/${lang}/${currentDate}-${slug}.md`;
+
+            fs.mkdirSync('draft_entries/ja', { recursive: true });
+            fs.mkdirSync('draft_entries/en', { recursive: true });
+            fs.mkdirSync(`images/${currentDate}`, { recursive: true });
+
+            let templateFile = `templates/${lang}/${template}.md`;
+            if (!fs.existsSync(templateFile)) {
+              templateFile = `templates/${template}.md`;
+            }
+
+            console.log(`Using template: ${templateFile}`);
+            console.log(`Language: ${lang}`);
+
+            let content = fs.readFileSync(templateFile, 'utf8');
+            content = content.replace(/\$\{TITLE\}/g, title);
+            content = content.replace(/\$\{DATE\}/g, currentDate);
+            content = content.replace(/\$\{SLUG\}/g, slug);
+            content = content.replace(/lang:\s*ja/g, `lang: ${lang}`);
+
+            if (sampleRepoUrl) {
+              const sampleRepoSection = lang === 'ja'
+                ? `\n## 🔗 Sample Code\n\nThe sample code for this article is available in the following repository:\n\n- [${sampleRepoUrl.split('/').pop()}](${sampleRepoUrl})\n`
+                : `\n## 🔗 Sample Code\n\nThe sample code for this article is available in the following repository:\n\n- [${sampleRepoUrl.split('/').pop()}](${sampleRepoUrl})\n`;
+              content = content.replace('<!-- __SAMPLE_REPO__ -->', sampleRepoSection);
+            } else {
+              content = content.replace('<!-- __SAMPLE_REPO__ -->', '');
+            }
+
+            fs.writeFileSync(filename, content);
+            console.log(`Created draft file: ${filename}`);
+
+            fs.writeFileSync(`images/${currentDate}/.gitkeep`, '');
+
+            core.setOutput('filename', filename);
+            core.setOutput('date', currentDate);
+            core.setOutput('lang', lang);
+            core.setOutput('sample_repo_url', sampleRepoUrl);
+
+            return filename;
+
+      - name: Commit and push
+        env:
+          TITLE: ${{ github.event.inputs.title }}
+          TEMPLATE: ${{ github.event.inputs.template }}
+          LANGUAGE: ${{ github.event.inputs.language }}
+        run: |
+          git add .
+          git commit -m "draft: ${TITLE} (template: ${TEMPLATE}, lang: ${LANGUAGE})"
+          git push origin ${{ env.BRANCH_NAME }}
+
+      - name: Create Pull Request
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH_NAME: ${{ env.BRANCH_NAME }}
+        with:
+          script: |
+            const fs = require('fs');
+
+            const languageInput = '${{ github.event.inputs.language }}';
+            const lang = languageInput.split(' ')[0];
+            const title = '${{ github.event.inputs.title }}';
+            const slug = '${{ github.event.inputs.slug }}';
+            const template = '${{ github.event.inputs.template }}';
+            const branchName = process.env.BRANCH_NAME;
+            const sampleRepoUrl = '${{ needs.create-sample-repo.outputs.repo_url }}' || '';
+
+            let body = fs.readFileSync('.github/pull_request_template.md', 'utf8');
+
+            let draftInfo = `**Title:** ${title}
+            **Template:** ${template}
+            **Slug:** ${slug}
+            **Language:** ${lang}`;
+
+            if (sampleRepoUrl) {
+              draftInfo += `\n**Sample Repository:** [${sampleRepoUrl.split('/').pop()}](${sampleRepoUrl})`;
+            }
+
+            body = body.replace('<!-- __DRAFT_INFO__ -->', draftInfo);
+
+            const { execSync } = require('child_process');
+
+            fs.writeFileSync('/tmp/pr_body.md', body);
+
+            const langLabel = lang === 'ja' ? 'japanese' : 'english';
+
+            execSync(`gh pr create \
+              --base master \
+              --head "${branchName}" \
+              --title "📝 Draft: ${title}" \
+              --body-file /tmp/pr_body.md \
+              --label "draft" \
+              --label "${langLabel}" \
+              --draft`, { stdio: 'inherit' });

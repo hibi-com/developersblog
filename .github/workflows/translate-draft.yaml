@@ -1,0 +1,276 @@
+name: Translate Draft
+
+on:
+  pull_request:
+    paths:
+      - "draft_entries/ja/**"
+      - "draft_entries/en/**"
+    types: [opened, synchronize]
+
+jobs:
+  translate-ja-to-en:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+
+      - name: Install OpenAI SDK
+        run: npm install openai
+
+      - name: Get changed Japanese files
+        id: changed-ja-files
+        uses: tj-actions/changed-files@2d756ea4c53f7f6b397767d8723b3a10a9f35bf2 # v44.0.0
+        with:
+          files: |
+            draft_entries/ja/**/*.md
+
+      - name: Get changed English files
+        id: changed-en-files
+        uses: tj-actions/changed-files@2d756ea4c53f7f6b397767d8723b3a10a9f35bf2 # v44.0.0
+        with:
+          files: |
+            draft_entries/en/**/*.md
+
+      - name: Setup Git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Translate Japanese to English
+        if: steps.changed-ja-files.outputs.any_changed == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          CHANGED_FILES: ${{ steps.changed-ja-files.outputs.all_changed_files }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const OpenAI = require('openai');
+
+            const openai = new OpenAI({
+              apiKey: process.env.OPENAI_API_KEY,
+            });
+
+            const files = process.env.CHANGED_FILES.split(' ').filter(f => f);
+
+            if (!fs.existsSync('draft_entries/en')) {
+              fs.mkdirSync('draft_entries/en', { recursive: true });
+            }
+
+            async function translateMarkdown(inputFile) {
+              const filename = path.basename(inputFile);
+              const outputFile = `draft_entries/en/${filename}`;
+
+              if (fs.existsSync(outputFile)) {
+                const inputStat = fs.statSync(inputFile);
+                const outputStat = fs.statSync(outputFile);
+                if (outputStat.mtime > inputStat.mtime) {
+                  console.log(`Skipping ${inputFile}: English version is newer`);
+                  return;
+                }
+              }
+
+              console.log(`Translating: ${inputFile} (JA → EN)`);
+
+              const content = fs.readFileSync(inputFile, 'utf8');
+              const frontMatterMatch = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+
+              if (!frontMatterMatch) {
+                console.error(`Invalid markdown format: ${inputFile}`);
+                return;
+              }
+
+              const frontMatter = frontMatterMatch[1];
+              const body = frontMatterMatch[2];
+
+              const titleMatch = frontMatter.match(/title:\s*["']?(.+?)["']?\s*$/m);
+              const originalTitle = titleMatch ? titleMatch[1] : '';
+
+              const response = await openai.chat.completions.create({
+                model: "gpt-4o",
+                messages: [
+                  {
+                    role: "system",
+                    content: `You are a professional technical translator. Translate the following Japanese markdown content to English.
+
+            Rules:
+            - Keep all markdown formatting intact (headers, code blocks, links, images, etc.)
+            - Keep code snippets unchanged
+            - Translate naturally, not word-by-word
+            - Keep technical terms in English
+            - Remove any Japanese-specific comments or notes that don't apply to English readers
+            - Maintain the same structure and formatting`
+                  },
+                  {
+                    role: "user",
+                    content: `Translate the following title and content:
+
+            Title: ${originalTitle}
+
+            Content:
+            ${body}`
+                  }
+                ],
+                temperature: 0.3,
+              });
+
+              const translatedContent = response.choices[0].message.content;
+
+              const translatedTitleMatch = translatedContent.match(/^Title:\s*(.+)$/m);
+              const translatedTitle = translatedTitleMatch ? translatedTitleMatch[1] : originalTitle;
+
+              const translatedBody = translatedContent.replace(/^Title:\s*.+\n+Content:\s*\n?/m, '');
+
+              const newFrontMatter = frontMatter
+                .replace(/title:\s*["']?.+["']?\s*$/m, `title: "${translatedTitle}"`)
+                .replace(/lang:\s*ja/m, 'lang: en');
+
+              const output = `---\n${newFrontMatter}\n---\n${translatedBody}`;
+              fs.writeFileSync(outputFile, output);
+
+              console.log(`Translated: ${inputFile} -> ${outputFile}`);
+            }
+
+            for (const file of files) {
+              await translateMarkdown(file);
+            }
+
+      - name: Translate English to Japanese
+        if: steps.changed-en-files.outputs.any_changed == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          CHANGED_FILES: ${{ steps.changed-en-files.outputs.all_changed_files }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const OpenAI = require('openai');
+
+            const openai = new OpenAI({
+              apiKey: process.env.OPENAI_API_KEY,
+            });
+
+            const files = process.env.CHANGED_FILES.split(' ').filter(f => f);
+
+            if (!fs.existsSync('draft_entries/ja')) {
+              fs.mkdirSync('draft_entries/ja', { recursive: true });
+            }
+
+            async function translateMarkdown(inputFile) {
+              const filename = path.basename(inputFile);
+              const outputFile = `draft_entries/ja/${filename}`;
+
+              if (fs.existsSync(outputFile)) {
+                const inputStat = fs.statSync(inputFile);
+                const outputStat = fs.statSync(outputFile);
+                if (outputStat.mtime > inputStat.mtime) {
+                  console.log(`Skipping ${inputFile}: Japanese version is newer`);
+                  return;
+                }
+              }
+
+              console.log(`Translating: ${inputFile} (EN → JA)`);
+
+              const content = fs.readFileSync(inputFile, 'utf8');
+              const frontMatterMatch = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+
+              if (!frontMatterMatch) {
+                console.error(`Invalid markdown format: ${inputFile}`);
+                return;
+              }
+
+              const frontMatter = frontMatterMatch[1];
+              const body = frontMatterMatch[2];
+
+              const titleMatch = frontMatter.match(/title:\s*["']?(.+?)["']?\s*$/m);
+              const originalTitle = titleMatch ? titleMatch[1] : '';
+
+              const response = await openai.chat.completions.create({
+                model: "gpt-4o",
+                messages: [
+                  {
+                    role: "system",
+                    content: `You are a professional technical translator. Translate the following English markdown content to Japanese.
+
+            Rules:
+            - Keep all markdown formatting intact (headers, code blocks, links, images, etc.)
+            - Keep code snippets unchanged
+            - Translate naturally, not word-by-word
+            - Keep technical terms in their original English form when commonly used in Japanese tech context
+            - Maintain the same structure and formatting
+            - Use polite Japanese (です/ます調)`
+                  },
+                  {
+                    role: "user",
+                    content: `Translate the following title and content:
+
+            Title: ${originalTitle}
+
+            Content:
+            ${body}`
+                  }
+                ],
+                temperature: 0.3,
+              });
+
+              const translatedContent = response.choices[0].message.content;
+
+              const translatedTitleMatch = translatedContent.match(/^Title:\s*(.+)$/m);
+              const translatedTitle = translatedTitleMatch ? translatedTitleMatch[1] : originalTitle;
+
+              const translatedBody = translatedContent.replace(/^Title:\s*.+\n+Content:\s*\n?/m, '');
+
+              const newFrontMatter = frontMatter
+                .replace(/title:\s*["']?.+["']?\s*$/m, `title: "${translatedTitle}"`)
+                .replace(/lang:\s*en/m, 'lang: ja');
+
+              const output = `---\n${newFrontMatter}\n---\n${translatedBody}`;
+              fs.writeFileSync(outputFile, output);
+
+              console.log(`Translated: ${inputFile} -> ${outputFile}`);
+            }
+
+            for (const file of files) {
+              await translateMarkdown(file);
+            }
+
+      - name: Commit translated files
+        run: |
+          git add draft_entries/
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "chore: auto-translate drafts"
+            git push
+          fi
+
+      - name: Add translation status comment
+        if: steps.changed-ja-files.outputs.any_changed == 'true' || steps.changed-en-files.outputs.any_changed == 'true'
+        uses: peter-evans/create-or-update-comment@71345be0265236311c031f5c7866368bd1eff043 # v4.0.0
+        with:
+          issue-number: ${{ github.event.pull_request.number }}
+          body: |
+            ## 🌐 Translation Complete
+
+            **Japanese → English:**
+            ${{ steps.changed-ja-files.outputs.all_changed_files || 'No changes' }}
+
+            **English → Japanese:**
+            ${{ steps.changed-en-files.outputs.all_changed_files || 'No changes' }}
+
+            Translated files are saved in `draft_entries/`.
+            Please review the translations.

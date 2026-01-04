@@ -1,0 +1,232 @@
+name: Deploy Preview
+
+on:
+  pull_request:
+    paths:
+      - "draft_entries/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+  deployments: write
+
+jobs:
+  build-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm install marked highlight.js gray-matter
+
+      - name: Build preview site
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const { marked } = require('marked');
+            const hljs = require('highlight.js');
+            const matter = require('gray-matter');
+
+            if (!fs.existsSync('preview')) {
+              fs.mkdirSync('preview', { recursive: true });
+            }
+
+            marked.setOptions({
+              highlight: function(code, lang) {
+                if (lang && hljs.getLanguage(lang)) {
+                  return hljs.highlight(code, { language: lang }).value;
+                }
+                return hljs.highlightAuto(code).value;
+              }
+            });
+
+            function findMarkdownFiles(dir) {
+              const files = [];
+              if (!fs.existsSync(dir)) return files;
+
+              const items = fs.readdirSync(dir, { withFileTypes: true });
+              for (const item of items) {
+                const fullPath = path.join(dir, item.name);
+                if (item.isDirectory()) {
+                  files.push(...findMarkdownFiles(fullPath));
+                } else if (item.name.endsWith('.md')) {
+                  files.push(fullPath);
+                }
+              }
+              return files;
+            }
+
+            const jaFiles = findMarkdownFiles('draft_entries/ja');
+            const enFiles = findMarkdownFiles('draft_entries/en');
+
+            const i18n = {
+              ja: {
+                draft: 'Draft',
+                published: 'Ready to Publish',
+                backLink: 'Back to list',
+                previewNotice: '⚠️ This is a preview. Merging the PR will publish to all platforms.',
+                viewTranslation: '🇺🇸 View in English',
+                langBadge: '🇯🇵 Japanese',
+                langBadgeClass: 'lang-ja'
+              },
+              en: {
+                draft: 'Draft',
+                published: 'Ready to Publish',
+                backLink: 'Back to list',
+                previewNotice: '⚠️ This is a preview. Merging the PR will publish to all platforms.',
+                viewTranslation: '🇯🇵 View in Japanese',
+                langBadge: '🇺🇸 English',
+                langBadgeClass: 'lang-en'
+              }
+            };
+
+            function generateHTML(filePath, lang) {
+              const content = fs.readFileSync(filePath, 'utf8');
+              const { data: frontMatter, content: body } = matter(content);
+              const html = marked(body);
+              const t = i18n[lang] || i18n.en;
+
+              const statusBadge = frontMatter.draft
+                ? `<span class="badge draft">${t.draft}</span>`
+                : `<span class="badge published">${t.published}</span>`;
+
+              return {
+                title: frontMatter.title || 'Untitled',
+                date: frontMatter.date || '',
+                categories: frontMatter.categories || [],
+                draft: frontMatter.draft,
+                lang: t.langBadge,
+                langBadgeClass: t.langBadgeClass,
+                html: html,
+                statusBadge: statusBadge,
+                filename: path.basename(filePath),
+                backLink: t.backLink,
+                previewNotice: t.previewNotice,
+                viewTranslation: t.viewTranslation
+              };
+            }
+
+            const articles = [];
+
+            for (const file of jaFiles) {
+              articles.push({ ...generateHTML(file, 'ja'), path: file, langCode: 'ja' });
+            }
+            for (const file of enFiles) {
+              articles.push({ ...generateHTML(file, 'en'), path: file, langCode: 'en' });
+            }
+
+            const indexTemplate = fs.readFileSync('.github/templates/preview-index.html', 'utf8');
+            const articleTemplate = fs.readFileSync('.github/templates/preview-article.html', 'utf8');
+
+            const articleCards = articles.length > 0
+              ? articles.map(article => `
+                <div class="article-card" data-lang="${article.langCode}">
+                  <a href="${article.filename.replace('.md', '.html')}">
+                    <div class="article-header">
+                      <h2 class="article-title">${article.title}</h2>
+                      <div class="article-meta">
+                        ${article.statusBadge}
+                        <span class="badge ${article.langBadgeClass}">${article.lang}</span>
+                      </div>
+                    </div>
+                    <div class="article-date">${article.date}</div>
+                    ${article.categories.length > 0 ? `
+                      <div class="categories">
+                        ${article.categories.map(cat => `<span class="category">${cat}</span>`).join('')}
+                      </div>
+                    ` : ''}
+                  </a>
+                </div>
+              `).join('')
+              : '<div class="no-articles">No articles found</div>';
+
+            const indexHTML = indexTemplate
+              .replace('{{PR_NUMBER}}', process.env.PR_NUMBER || 'N/A')
+              .replace('{{ARTICLE_CARDS}}', articleCards);
+
+            fs.writeFileSync('preview/index.html', indexHTML);
+
+            for (const article of articles) {
+              const categoriesHTML = article.categories.length > 0
+                ? `<div class="categories">${article.categories.map(cat => `<span class="category">${cat}</span>`).join('')}</div>`
+                : '';
+
+              const otherLang = article.langCode === 'ja' ? 'en' : 'ja';
+              const translationFile = articles.find(a =>
+                a.langCode === otherLang && a.filename === article.filename
+              );
+
+              const translationLinkHTML = translationFile
+                ? `<div class="translation-link"><a href="${translationFile.filename.replace('.md', '.html')}">${article.viewTranslation}</a></div>`
+                : '';
+
+              const articleHTML = articleTemplate
+                .replace(/\{\{LANG_CODE\}\}/g, article.langCode)
+                .replace(/\{\{TITLE\}\}/g, article.title)
+                .replace('{{STATUS_BADGE}}', article.statusBadge)
+                .replace('{{DATE}}', article.date)
+                .replace('{{LANG_BADGE}}', `<span class="badge ${article.langBadgeClass}">${article.lang}</span>`)
+                .replace('{{CATEGORIES}}', categoriesHTML)
+                .replace('{{CONTENT}}', article.html)
+                .replace('{{BACK_LINK_TEXT}}', article.backLink)
+                .replace('{{PREVIEW_NOTICE}}', article.previewNotice)
+                .replace('{{TRANSLATION_LINK}}', translationLinkHTML);
+
+              fs.writeFileSync(`preview/${article.filename.replace('.md', '.html')}`, articleHTML);
+            }
+
+            console.log(`Generated preview for ${articles.length} articles`);
+
+      - name: Deploy to GitHub Pages (Preview)
+        uses: peaceiris/actions-gh-pages@4f9cc6602d3f66b9c108549d475ec49e8ef4d45e # v4.0.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./preview
+          destination_dir: pr-${{ github.event.pull_request.number }}
+
+      - name: Comment preview URL
+        uses: peter-evans/create-or-update-comment@71345be0265236311c031f5c7866368bd1eff043 # v4.0.0
+        with:
+          issue-number: ${{ github.event.pull_request.number }}
+          body: |
+            ## 📖 Preview Available
+
+            🔗 **Preview URL**: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/pr-${{ github.event.pull_request.number }}/
+
+            ---
+
+            ### Preview Contents
+            - View both Japanese and English articles
+            - Draft articles are marked with "Draft" badge
+            - After final review, merge the PR to publish to all platforms
+
+  cleanup-preview:
+    runs-on: ubuntu-latest
+    if: github.event.action == 'closed'
+    steps:
+      - name: Checkout gh-pages
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: gh-pages
+          fetch-depth: 0
+
+      - name: Remove preview directory
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          if [ -d "pr-${{ github.event.pull_request.number }}" ]; then
+            git rm -rf "pr-${{ github.event.pull_request.number }}"
+            git commit -m "cleanup: remove preview for PR #${{ github.event.pull_request.number }}"
+            git push
+          fi

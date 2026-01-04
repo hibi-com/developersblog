@@ -1,0 +1,72 @@
+name: Publish Draft (Change Status)
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+jobs:
+  publish-draft:
+    runs-on: ubuntu-latest
+    if: github.event.review.state == 'approved'
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Change draft status to published
+        run: |
+          FILES=$(find draft_entries -name "*.md" -type f 2>/dev/null || true)
+
+          if [ -z "$FILES" ]; then
+            echo "No markdown files found"
+            exit 0
+          fi
+
+          CHANGED=false
+
+          for file in $FILES; do
+            echo "Processing: $file"
+
+            if grep -q "^draft: true" "$file"; then
+              sed -i 's/^draft: true/draft: false/' "$file"
+              echo "✅ Changed draft status in: $file"
+              CHANGED=true
+            fi
+          done
+
+          if [ "$CHANGED" = true ]; then
+            git add draft_entries/
+            git commit -m "chore: publish draft - change status to published"
+            git push
+            echo "PUBLISHED=true" >> $GITHUB_ENV
+          else
+            echo "No draft files to publish"
+            echo "PUBLISHED=false" >> $GITHUB_ENV
+          fi
+
+      - name: Comment on PR
+        if: env.PUBLISHED == 'true'
+        uses: peter-evans/create-or-update-comment@71345be0265236311c031f5c7866368bd1eff043 # v4.0.0
+        with:
+          issue-number: ${{ github.event.pull_request.number }}
+          body: |
+            ## ✅ Article Ready for Publication
+
+            The review has been approved, so the article status has been changed to "publishable".
+
+            **Next steps:**
+            - Merge the PR to automatically deploy to the following platforms:
+              - 🇯🇵 Japanese: Qiita, Zenn, note
+              - 🇺🇸 English: dev.to, Medium, daily.dev
